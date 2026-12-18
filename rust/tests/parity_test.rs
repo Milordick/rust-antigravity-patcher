@@ -449,7 +449,8 @@ fn test_resolve_custom_paths_and_ide_version() {
     assert_eq!(resolve_manager_path(mgr_dir.to_str().unwrap()), Some(mgr));
 
     let agy_dir = tmp.join("agy_install");
-    let agy = agy_dir.join("bin/agy");
+    let agy_name = if cfg!(windows) { "bin/agy.exe" } else { "bin/agy" };
+    let agy = agy_dir.join(agy_name);
     fs::create_dir_all(agy.parent().unwrap()).unwrap();
     fs::write(&agy, b"dummy").unwrap();
     assert_eq!(resolve_agy_path(agy_dir.to_str().unwrap()), Some(agy));
