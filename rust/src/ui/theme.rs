@@ -1,4 +1,4 @@
-//! Google Material Design 3 (M3 Dark) palette for Open AG Patcher.
+//! Google Material Design 3 (M3 Dark) palette for Agyptch.
 //! Follows Google's official dark theme guidelines:
 //! - High-contrast accessible text
 //! - Semantic tonal containers and subtle surface elevations

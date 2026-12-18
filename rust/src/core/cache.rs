@@ -85,16 +85,61 @@ pub fn get_cached(path: &Path) -> Option<Value> {
     lock.as_ref()?.get(&key).cloned()
 }
 
+fn hash_key(path: &Path) -> Option<String> {
+    make_cache_key(path).map(|k| format!("sha256:{}", k))
+}
+
+/// Returns a cached SHA-256 for a file if its size+mtime key matches.
+pub fn get_hash_cached(path: &Path) -> Option<String> {
+    load_cache();
+    let key = hash_key(path)?;
+    let lock = CACHE.lock().unwrap();
+    lock.as_ref()?.get(&key)?.as_str().map(|s| s.to_string())
+}
+
+/// Stores a SHA-256 for a file keyed by path+size+mtime.
+pub fn put_hash_cached(path: &Path, val: &str) {
+    load_cache();
+    let Some(key) = hash_key(path) else { return };
+    let changed = {
+        let mut lock = CACHE.lock().unwrap();
+        match lock.as_mut() {
+            Some(map) => {
+                if map.get(&key).and_then(|v| v.as_str()) == Some(val) {
+                    false
+                } else {
+                    map.insert(key, Value::String(val.to_string()));
+                    true
+                }
+            }
+            None => false,
+        }
+    };
+    if changed {
+        save_cache();
+    }
+}
+
 pub fn put_cached(path: &Path, val: Value) {
     load_cache();
     let Some(key) = make_cache_key(path) else { return };
-    {
+    let changed = {
         let mut lock = CACHE.lock().unwrap();
-        if let Some(ref mut map) = *lock {
-            map.insert(key, val);
+        match lock.as_mut() {
+            Some(map) => {
+                if map.get(&key) == Some(&val) {
+                    false
+                } else {
+                    map.insert(key, val);
+                    true
+                }
+            }
+            None => false,
         }
+    };
+    if changed {
+        save_cache();
     }
-    save_cache();
 }
 
 pub fn drop_cached(path: &Path) {
@@ -108,12 +153,13 @@ pub fn drop_cached(path: &Path) {
         }
     };
     let prefix = format!("{}:", abs_path.display());
+    let hash_prefix = format!("sha256:{}:", abs_path.display());
     let mut changed = false;
     {
         let mut lock = CACHE.lock().unwrap();
         if let Some(ref mut map) = *lock {
             map.retain(|k, _| {
-                let remove = k.starts_with(&prefix);
+                let remove = k.starts_with(&prefix) || k.starts_with(&hash_prefix);
                 if remove {
                     changed = true;
                 }

@@ -1,4 +1,4 @@
-//! Google Material Design 3 (M3) TUI for Open AG Patcher (Russian language).
+//! Google Material Design 3 (M3) TUI for Agyptch (Russian language).
 //! Follows Material 3 Dark specifications:
 //! - Semantic tonal containers and clean surface elevations
 //! - Accessible typography and high-contrast labels
@@ -29,15 +29,20 @@ use ratatui::{
 };
 
 use crate::core::arch::{detect_arch, Arch};
-use crate::core::hash::{file_sha256, format_short_hash};
-use crate::targets::agy::{apply_agy_patch, check_agy_status, find_agy_binary, restore_agy};
-use crate::targets::ide::{apply_ide_patch, check_ide_status, find_ide_main_js, restore_ide};
+use crate::core::hash::{file_sha256_cached, format_short_hash};
+use crate::targets::agy::{
+    apply_agy_patch, check_agy_status, find_agy_binary, resolve_agy_path, restore_agy,
+};
+use crate::targets::ide::{
+    apply_ide_patch, check_ide_status, find_ide_main_js, resolve_ide_path, restore_ide,
+};
 use crate::targets::manager::{
-    apply_manager_patch, check_manager_status, find_manager_binary, restore_manager,
+    apply_manager_patch, check_manager_status, find_manager_binary_with_ide, resolve_manager_path,
+    restore_manager,
 };
 use crate::targets::vscode::{
     apply_vscode_patch, check_vscode_status, find_extension_js,
-    find_gemini_antigravity_binary, restore_vscode,
+    find_gemini_antigravity_binary, resolve_extension_path, restore_vscode,
 };
 use crate::ui::theme::*;
 use crate::update::{
@@ -218,7 +223,7 @@ impl AppState {
             clickables: Vec::new(),
         };
 
-        app.log(LogLevel::Info, "Инициализация Open AG Patcher (Rust Edition)");
+        app.log(LogLevel::Info, "Инициализация Agyptch");
         app.refresh();
         app
     }
@@ -241,13 +246,29 @@ impl AppState {
     }
 
     pub fn refresh(&mut self) {
-        let ide_p = self.custom_paths[0].clone().or_else(find_ide_main_js);
-        let mgr_p = self.custom_paths[1].clone().or_else(find_manager_binary);
-        let agy_p = self.custom_paths[2].clone().or_else(find_agy_binary);
-        let vs_p = self.custom_paths[3].clone().or_else(find_extension_js);
-        let vagy_p = self.custom_paths[4]
-            .clone()
-            .or_else(find_gemini_antigravity_binary);
+        let custom_ide = self.custom_paths[0].clone();
+        let custom_mgr = self.custom_paths[1].clone();
+        let custom_agy = self.custom_paths[2].clone();
+        let custom_vs = self.custom_paths[3].clone();
+        let custom_vagy = self.custom_paths[4].clone();
+
+        let (ide_p, mgr_p, agy_p, vs_p, vagy_p) = if custom_ide.is_none()
+            && custom_mgr.is_none()
+            && custom_agy.is_none()
+            && custom_vs.is_none()
+            && custom_vagy.is_none()
+        {
+            let d = crate::targets::discover_all();
+            (d.ide, d.manager, d.agy, d.vscode, d.vscode_agy)
+        } else {
+            let ide_p = custom_ide.or_else(find_ide_main_js);
+            let mgr_p =
+                custom_mgr.or_else(|| find_manager_binary_with_ide(ide_p.as_deref()));
+            let agy_p = custom_agy.or_else(find_agy_binary);
+            let vs_p = custom_vs.or_else(find_extension_js);
+            let vagy_p = custom_vagy.or_else(find_gemini_antigravity_binary);
+            (ide_p, mgr_p, agy_p, vs_p, vagy_p)
+        };
 
         let mut items = Vec::new();
 
@@ -258,7 +279,7 @@ impl AppState {
                 let (found, sz) = check_backup_file(p, ".agybak");
                 if found { (found, sz) } else { check_backup_file(p, ".bak") }
             };
-            let sha256 = file_sha256(p);
+            let sha256 = file_sha256_cached(p);
             items.push(TargetItem {
                 name: "Antigravity IDE",
                 tag: "ide",
@@ -298,7 +319,7 @@ impl AppState {
                 if found { (found, sz) } else { check_backup_file(p, ".bak") }
             };
             let arch = read_binary_arch(p);
-            let sha256 = file_sha256(p);
+            let sha256 = file_sha256_cached(p);
             items.push(TargetItem {
                 name: "Antigravity 2.0 (Сервер)",
                 tag: "mgr",
@@ -306,12 +327,12 @@ impl AppState {
                 exists: st.exists,
                 is_patched: st.is_patched,
                 file_size: st.file_size,
-                version: None,
+                version: st.version,
                 arch,
                 backup_found: bak_found,
                 backup_size: bak_sz,
                 sha256,
-                desc: "Сервер языковых моделей language_server (патч гейта hasValidAuth)",
+                desc: "Сервер языковых моделей language_server (литерал ineligible -> inexigible)",
             });
         } else {
             items.push(TargetItem {
@@ -338,7 +359,7 @@ impl AppState {
                 if found { (found, sz) } else { check_backup_file(p, ".bak") }
             };
             let arch = read_binary_arch(p);
-            let sha256 = file_sha256(p);
+            let sha256 = file_sha256_cached(p);
             items.push(TargetItem {
                 name: "Консольная утилита agy",
                 tag: "agy",
@@ -351,7 +372,7 @@ impl AppState {
                 backup_found: bak_found,
                 backup_size: bak_sz,
                 sha256,
-                desc: "CLI-инструмент agy (обход проверки региона, Eligibility и токена)",
+                desc: "CLI-инструмент agy (литерал ineligible -> inexigible, включая Termux/ARM64)",
             });
         } else {
             items.push(TargetItem {
@@ -374,7 +395,7 @@ impl AppState {
         if let Some(ref p) = vs_p {
             let st = check_vscode_status(p);
             let (bak_found, bak_sz) = check_backup_file(p, ".vscodebak");
-            let sha256 = file_sha256(p);
+            let sha256 = file_sha256_cached(p);
             items.push(TargetItem {
                 name: "Расширение для VS Code",
                 tag: "vsc",
@@ -414,7 +435,7 @@ impl AppState {
                 if found { (found, sz) } else { check_backup_file(p, ".bak") }
             };
             let arch = read_binary_arch(p);
-            let sha256 = file_sha256(p);
+            let sha256 = file_sha256_cached(p);
             items.push(TargetItem {
                 name: "Бинарник VS Code (agy)",
                 tag: "vagy",
@@ -456,7 +477,7 @@ impl AppState {
         let item = &self.targets[self.selected_idx];
         let name = item.name;
         if let Some(ref p) = item.path {
-            let hash_before = file_sha256(p);
+            let hash_before = file_sha256_cached(p);
             let res = match item.tag {
                 "ide" => apply_ide_patch(p),
                 "mgr" => apply_manager_patch(p),
@@ -464,7 +485,7 @@ impl AppState {
                 "vsc" => apply_vscode_patch(p),
                 _ => Ok(false),
             };
-            let hash_after = file_sha256(p);
+            let hash_after = file_sha256_cached(p);
             match res {
                 Ok(true) => {
                     let short_b = hash_before.as_deref().map(format_short_hash).unwrap_or_else(|| "—".into());
@@ -497,7 +518,7 @@ impl AppState {
         let item = &self.targets[self.selected_idx];
         let name = item.name;
         if let Some(ref p) = item.path {
-            let hash_before = file_sha256(p);
+            let hash_before = file_sha256_cached(p);
             let res = match item.tag {
                 "ide" => restore_ide(p),
                 "mgr" => restore_manager(p),
@@ -505,7 +526,7 @@ impl AppState {
                 "vsc" => restore_vscode(p),
                 _ => Ok(false),
             };
-            let hash_after = file_sha256(p);
+            let hash_after = file_sha256_cached(p);
             match res {
                 Ok(true) => {
                     let short_a = hash_after.as_deref().map(format_short_hash).unwrap_or_else(|| "—".into());
@@ -535,7 +556,7 @@ impl AppState {
         for i in 0..self.targets.len() {
             let t = &self.targets[i];
             if let Some(ref p) = t.path {
-                let hash_before = file_sha256(p);
+                let hash_before = file_sha256_cached(p);
                 let ok = match t.tag {
                     "ide" => apply_ide_patch(p).unwrap_or(false),
                     "mgr" => apply_manager_patch(p).unwrap_or(false),
@@ -545,7 +566,7 @@ impl AppState {
                 };
                 if ok {
                     count += 1;
-                    let hash_after = file_sha256(p);
+                    let hash_after = file_sha256_cached(p);
                     let short_b = hash_before.as_deref().map(format_short_hash).unwrap_or_else(|| "—".into());
                     let short_a = hash_after.as_deref().map(format_short_hash).unwrap_or_else(|| "—".into());
                     self.log(
@@ -799,15 +820,28 @@ pub fn handle_key_input(code: KeyCode, state: &mut AppState) -> bool {
                 state.modal = Modal::None;
             }
             KeyCode::Enter => {
-                let trimmed = state.input_buf.trim().to_string();
+                let trimmed = crate::targets::clean_path_input(&state.input_buf);
                 if !trimmed.is_empty() {
-                    let p = PathBuf::from(&trimmed);
-                    state.custom_paths[idx] = Some(p.clone());
-                    state.log(
-                        LogLevel::Success,
-                        format!("Сохранён путь слота #{}: {}", idx + 1, p.display()),
-                    );
-                    state.refresh();
+                    let resolved = match idx {
+                        0 => resolve_ide_path(&trimmed),
+                        1 => resolve_manager_path(&trimmed),
+                        2 | 4 => resolve_agy_path(&trimmed),
+                        3 => resolve_extension_path(&trimmed),
+                        _ => None,
+                    };
+                    if let Some(p) = resolved {
+                        state.custom_paths[idx] = Some(p.clone());
+                        state.log(
+                            LogLevel::Success,
+                            format!("Сохранён путь слота #{}: {}", idx + 1, p.display()),
+                        );
+                        state.refresh();
+                    } else {
+                        state.log(
+                            LogLevel::Error,
+                            format!("Не удалось разрешить путь слота #{}: {}", idx + 1, trimmed),
+                        );
+                    }
                 }
                 state.modal = Modal::None;
             }
@@ -1166,7 +1200,7 @@ fn draw_header(f: &mut ratatui::Frame, area: Rect, state: &AppState) {
     if inner.width < 45 {
         // Ultra-narrow (Termux portrait / small screen)
         let left_spans = vec![
-            Span::styled("Open AG Patcher", Style::default().fg(MD_PRIMARY).add_modifier(Modifier::BOLD)),
+            Span::styled("Agyptch", Style::default().fg(MD_PRIMARY).add_modifier(Modifier::BOLD)),
         ];
         let right_spans = vec![
             Span::styled("● ", Style::default().fg(get_breathing_color(state.tick))),
@@ -1184,7 +1218,7 @@ fn draw_header(f: &mut ratatui::Frame, area: Rect, state: &AppState) {
     } else if inner.width < 75 {
         // Medium narrow
         let left_spans = vec![
-            Span::styled("Open AG Patcher ", Style::default().fg(MD_PRIMARY).add_modifier(Modifier::BOLD)),
+            Span::styled("Agyptch ", Style::default().fg(MD_PRIMARY).add_modifier(Modifier::BOLD)),
             Span::styled(format!("v{} ", CURRENT_VERSION), Style::default().fg(MD_SECONDARY)),
             Span::styled("• Rust", Style::default().fg(MD_TEXT_MED)),
         ];
@@ -1213,7 +1247,7 @@ fn draw_header(f: &mut ratatui::Frame, area: Rect, state: &AppState) {
             .split(inner);
 
         let left_spans = vec![
-            Span::styled(" Open AG Patcher ", Style::default().fg(MD_PRIMARY).add_modifier(Modifier::BOLD)),
+            Span::styled(" Agyptch ", Style::default().fg(MD_PRIMARY).add_modifier(Modifier::BOLD)),
             Span::styled(format!("v{} ", CURRENT_VERSION), Style::default().fg(MD_SECONDARY)),
             Span::styled("• Rust Native ", Style::default().fg(MD_TEXT_MED)),
             Span::styled("• Разблокировка региона Antigravity", Style::default().fg(MD_TEXT_LOW)),
@@ -2143,7 +2177,7 @@ fn draw_tab_about(f: &mut ratatui::Frame, area: Rect, state: &mut AppState) {
 
         let about_lines = vec![
             Line::from(vec![
-                Span::styled("Open AG Patcher (Rust Edition) ", Style::default().fg(MD_PRIMARY).add_modifier(Modifier::BOLD)),
+                Span::styled("Agyptch ", Style::default().fg(MD_PRIMARY).add_modifier(Modifier::BOLD)),
                 Span::styled(format!("v{}", CURRENT_VERSION), Style::default().fg(MD_SECONDARY)),
             ]),
             Line::from("Сверхбыстрая нативная утилита обхода региональных ограничений."),
@@ -2210,7 +2244,7 @@ fn draw_tab_about(f: &mut ratatui::Frame, area: Rect, state: &mut AppState) {
 
         let about_lines = vec![
             Line::from(vec![
-                Span::styled("Open AG Patcher (Rust Edition) ", Style::default().fg(MD_PRIMARY).add_modifier(Modifier::BOLD)),
+                Span::styled("Agyptch ", Style::default().fg(MD_PRIMARY).add_modifier(Modifier::BOLD)),
                 Span::styled(format!("v{}", CURRENT_VERSION), Style::default().fg(MD_SECONDARY)),
             ]),
             Line::from("Сверхбыстрая нативная утилита обхода региональных ограничений."),

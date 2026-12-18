@@ -6,6 +6,8 @@ use std::io::{self, Read};
 use std::path::Path;
 use sha2::{Digest, Sha256};
 
+use crate::core::cache::{get_hash_cached, put_hash_cached};
+
 /// Computes SHA-256 hex digest for a file.
 /// Uses a 64KB streaming buffer for minimal memory usage and maximal throughput.
 pub fn file_sha256(path: &Path) -> Option<String> {
@@ -30,6 +32,17 @@ pub fn file_sha256(path: &Path) -> Option<String> {
     Some(hex_str)
 }
 
+/// Cached SHA-256: keyed by path + size + mtime, persisted in the scan cache
+/// so repeated launches and TUI refreshes do not re-hash 250–350 MB binaries.
+pub fn file_sha256_cached(path: &Path) -> Option<String> {
+    if let Some(h) = get_hash_cached(path) {
+        return Some(h);
+    }
+    let h = file_sha256(path)?;
+    put_hash_cached(path, &h);
+    Some(h)
+}
+
 /// Truncates a hex hash to standard short representation: `12345678...abcdef01` (8 + 8 chars).
 pub fn format_short_hash(hash: &str) -> String {
     if hash.len() > 16 {
@@ -50,7 +63,7 @@ mod tests {
         let tmp_path = std::env::temp_dir().join(format!("test_sha256_{}.tmp", std::process::id()));
         {
             let mut f = fs::File::create(&tmp_path).unwrap();
-            f.write_all(b"Open AG Patcher Rust Edition").unwrap();
+            f.write_all(b"Agyptch v1.5.0").unwrap();
         }
 
         let hash = file_sha256(&tmp_path).expect("hash calculation failed");
@@ -59,5 +72,22 @@ mod tests {
         assert_eq!(hash.len(), 64);
         let short = format_short_hash(&hash);
         assert!(short.contains("..."));
+    }
+
+    #[test]
+    fn test_cached_sha256_invalidates_on_change() {
+        let tmp_path =
+            std::env::temp_dir().join(format!("test_sha256_cache_{}.tmp", std::process::id()));
+        fs::write(&tmp_path, b"first version").unwrap();
+        let h1 = file_sha256_cached(&tmp_path).expect("cached hash failed");
+        let h2 = file_sha256_cached(&tmp_path).expect("cached hash failed");
+        assert_eq!(h1, h2);
+
+        // Different size => different cache key => must recompute.
+        fs::write(&tmp_path, b"second version with different length").unwrap();
+        let h3 = file_sha256_cached(&tmp_path).expect("cached hash failed");
+        assert_ne!(h1, h3);
+
+        let _ = fs::remove_file(&tmp_path);
     }
 }

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# Open AG Patcher (Rust Edition) - Universal Installer for Linux & macOS
+# Agyptch - Universal Installer for Linux & macOS
 # Installs 'open-ag-patcher' and creates 'agyptch' command in system PATH.
 # ==============================================================================
 
@@ -81,7 +81,7 @@ run_animated() {
 # --- Header Banner ---
 echo ""
 echo -e "${COLOR_BLUE}┌────────────────────────────────────────────────────────────┐${COLOR_RESET}"
-echo -e "${COLOR_BLUE}│${COLOR_RESET}   ${COLOR_BOLD}${COLOR_SURFACE}Open AG Patcher (Rust Edition)${COLOR_RESET}                           ${COLOR_BLUE}│${COLOR_RESET}"
+echo -e "${COLOR_BLUE}│${COLOR_RESET}   ${COLOR_BOLD}${COLOR_SURFACE}Agyptch${COLOR_RESET}                           ${COLOR_BLUE}│${COLOR_RESET}"
 echo -e "${COLOR_BLUE}│${COLOR_RESET}   ${COLOR_DIM}Универсальный установщик бинарника и команды 'agyptch'${COLOR_RESET}   ${COLOR_BLUE}│${COLOR_RESET}"
 echo -e "${COLOR_BLUE}└────────────────────────────────────────────────────────────┘${COLOR_RESET}"
 echo ""
@@ -187,6 +187,14 @@ if [ -n "${BASH_SOURCE[0]}" ] && [ -f "${BASH_SOURCE[0]}" ]; then
     fi
 fi
 
+# --- Helper: Termux ELF cleaner ---
+maybe_clean_elf() {
+    local bin="$1"
+    if command -v termux-elf-cleaner >/dev/null 2>&1; then
+        termux-elf-cleaner "$bin" >/dev/null 2>&1 || true
+    fi
+}
+
 # --- Step 3: Obtain Binary ---
 prepare_binary() {
     local dest="$1"
@@ -195,6 +203,7 @@ prepare_binary() {
         rm -f "$dest"
         cp "$SOURCE_BIN" "$dest"
         chmod +x "$dest"
+        maybe_clean_elf "$dest"
         return 0
     fi
 
@@ -206,19 +215,25 @@ prepare_binary() {
         cargo_bin="${HOME}/.cargo/bin/cargo"
     fi
 
-    if [ -n "$cargo_bin" ] && [ -d "${SCRIPT_DIR}/rust" ]; then
-        (
+    if [ -n "$cargo_bin" ] && [ -n "${SCRIPT_DIR:-}" ] && [ -d "${SCRIPT_DIR}/rust" ]; then
+        if (
             cd "${SCRIPT_DIR}/rust"
             "$cargo_bin" build --release --quiet
-        )
-        local built_bin="${SCRIPT_DIR}/rust/target/release/agyptch"
-        if [ ! -f "$built_bin" ]; then
-            built_bin="${SCRIPT_DIR}/rust/target/release/open-ag-patcher"
+        ); then
+            local built_bin="${SCRIPT_DIR}/rust/target/release/agyptch"
+            if [ ! -f "$built_bin" ]; then
+                built_bin="${SCRIPT_DIR}/rust/target/release/open-ag-patcher"
+            fi
+            if [ -f "$built_bin" ]; then
+                rm -f "$dest"
+                cp "$built_bin" "$dest"
+                chmod +x "$dest"
+                maybe_clean_elf "$dest"
+                return 0
+            fi
+        else
+            echo "  [!] Локальная сборка из исходников не удалась, пробуем скачать готовый бинарник..." >&2
         fi
-        rm -f "$dest"
-        cp "$built_bin" "$dest"
-        chmod +x "$dest"
-        return 0
     fi
 
     # Fallback: Download prebuilt binary from GitHub Release
@@ -286,6 +301,9 @@ prepare_binary() {
     if [ $download_ok -ne 1 ] || [ ! -s "$tmp_download" ]; then
         rm -f "$tmp_download" "$tmp_checksums"
         echo "Не удалось загрузить бинарник для ${PLATFORM}-${ARCH} с GitHub Releases." >&2
+        if [ "$IS_TERMUX" -eq 1 ] && [ -z "$cargo_bin" ]; then
+            echo "Подсказка для Termux: установите Rust для сборки из исходников: pkg install rust binutils" >&2
+        fi
         return 1
     fi
 
@@ -317,9 +335,7 @@ prepare_binary() {
     chmod +x "$dest"
 
     # In Termux on Android, run termux-elf-cleaner if available
-    if command -v termux-elf-cleaner >/dev/null 2>&1; then
-        termux-elf-cleaner "$dest" >/dev/null 2>&1 || true
-    fi
+    maybe_clean_elf "$dest"
 
     # Verify if downloaded binary executes cleanly
     if "$dest" --version >/dev/null 2>&1; then
@@ -331,23 +347,26 @@ prepare_binary() {
         local temp_build_dir
         temp_build_dir="$(mktemp -d)"
         if git clone --depth 1 https://github.com/Milordick/rust-antigravity-patcher.git "$temp_build_dir" >/dev/null 2>&1; then
-            (
+            if (
                 cd "${temp_build_dir}/rust"
                 "$cargo_bin" build --release --quiet
-            )
-            local built_bin="${temp_build_dir}/rust/target/release/agyptch"
-            if [ -f "$built_bin" ]; then
-                rm -f "$dest"
-                cp "$built_bin" "$dest"
-                chmod +x "$dest"
-                rm -rf "$temp_build_dir"
-                return 0
+            ); then
+                local built_bin="${temp_build_dir}/rust/target/release/agyptch"
+                if [ -f "$built_bin" ]; then
+                    rm -f "$dest"
+                    cp "$built_bin" "$dest"
+                    chmod +x "$dest"
+                    maybe_clean_elf "$dest"
+                    rm -rf "$temp_build_dir"
+                    return 0
+                fi
             fi
             rm -rf "$temp_build_dir"
         fi
     fi
 
-    return 0
+    echo "Не удалось получить рабочий бинарник agyptch. Установите Rust (https://rustup.rs) и повторите установку." >&2
+    return 1
 }
 
 TARGET_EXEC="${BIN_DIR}/agyptch"
@@ -403,7 +422,7 @@ configure_path() {
     for rc_file in "${shell_rc_files[@]}"; do
         if [ -f "$rc_file" ]; then
             if ! grep -q "${BIN_DIR}" "$rc_file" 2>/dev/null; then
-                printf "\n# Added by Open AG Patcher installer\n%s\n" "$export_line" >> "$rc_file"
+                printf "\n# Added by Agyptch installer\n%s\n" "$export_line" >> "$rc_file"
             fi
         fi
     done
@@ -420,7 +439,7 @@ verify_installation() {
 run_animated "Проверка запуска и готовности утилиты" verify_installation
 
 # --- Final Success Summary Card ---
-VERSION_INFO="$("${BIN_DIR}/agyptch" --version 2>/dev/null || echo "v1.4.3 (Rust Edition)")"
+VERSION_INFO="$("${BIN_DIR}/agyptch" --version 2>/dev/null || echo "v1.5.0 (Rust Edition)")"
 
 echo ""
 echo -e "${COLOR_GREEN}╭────────────────────────────────────────────────────────────╮${COLOR_RESET}"

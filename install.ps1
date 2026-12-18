@@ -1,5 +1,5 @@
 ﻿# ==============================================================================
-# Open AG Patcher (Rust Edition) - Universal Windows Installer
+# Agyptch - Universal Windows Installer
 # Installs 'open-ag-patcher.exe' and registers 'agyptch' command in PATH.
 # ==============================================================================
 
@@ -105,7 +105,7 @@ namespace Win32Native {
 # --- Header Banner ---
 Write-Host ""
 Write-Host "$ColorBlue┌────────────────────────────────────────────────────────────┐$ColorReset"
-Write-Host "$ColorBlue│$ColorReset   $ColorBold$ColorSurface Open AG Patcher (Rust Edition)$ColorReset                           $ColorBlue│$ColorReset"
+Write-Host "$ColorBlue│$ColorReset   $ColorBold$ColorSurface Agyptch$ColorReset                           $ColorBlue│$ColorReset"
 Write-Host "$ColorBlue│$ColorReset   $ColorDim Универсальный установщик бинарника и команды 'agyptch'$ColorReset   $ColorBlue│$ColorReset"
 Write-Host "$ColorBlue└────────────────────────────────────────────────────────────┘$ColorReset"
 Write-Host ""
@@ -366,7 +366,7 @@ Write-Host ""
 Write-Host "$ColorGreen╭────────────────────────────────────────────────────────────╮$ColorReset"
 Write-Host "$ColorGreen│$ColorReset   $ColorBold Установка успешно завершена!                             $ColorReset$ColorGreen│$ColorReset"
 Write-Host "$ColorGreen├────────────────────────────────────────────────────────────┤$ColorReset"
-Write-Host "$ColorGreen│$ColorReset   Версия:    $ColorSurface Open AG Patcher v1.4.3 (Rust Edition)$ColorReset"
+Write-Host "$ColorGreen│$ColorReset   Версия:    $ColorSurface Agyptch v1.5.0$ColorReset"
 Write-Host "$ColorGreen│$ColorReset   Команда:   $ColorBold$ColorBlue agyptch$ColorReset $ColorDim(или open-ag-patcher)$ColorReset"
 Write-Host "$ColorGreen│$ColorReset   Путь:      $ColorGray $installDir\agyptch.cmd$ColorReset"
 Write-Host "$ColorGreen├────────────────────────────────────────────────────────────┤$ColorReset"

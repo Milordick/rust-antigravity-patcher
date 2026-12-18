@@ -1,5 +1,18 @@
 [target.x86_64-unknown-linux-musl]
-rustflags = ["-C", "relocation-model=pic", "-C", "link-arg=-pie"]
+rustflags = ["-C", "target-feature=+crt-static", "-C", "link-arg=-static"]
 
 [target.aarch64-unknown-linux-musl]
-rustflags = ["-C", "relocation-model=pic", "-C", "link-arg=-pie"]
+# 16 KB page alignment keeps the static fallback binary runnable on
+# Android 15+ / Termux devices with 16 KB memory pages.
+rustflags = [
+    "-C", "target-feature=+crt-static",
+    "-C", "link-arg=-static",
+    "-C", "link-arg=-Wl,-z,max-page-size=16384",
+]
+
+[target.aarch64-linux-android]
+# Native Termux/Android build (Bionic): support 16 KB page-size devices.
+rustflags = ["-C", "link-arg=-Wl,-z,max-page-size=16384"]
+
+[target.x86_64-pc-windows-gnu]
+linker = "x86_64-w64-mingw32-gcc"

@@ -1,60 +1,45 @@
 //! Safe backup and restore engine.
-//! Prevents silently overwriting pristine original backups upon software updates.
+//! Matches the reference patcher: a backup is a snapshot of a pristine target,
+//! and a stale backup (target updated) is refreshed instead of keeping an old
+//! build around. Restores are atomic and preserve backup metadata.
 
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
-pub fn make_backup(path: &Path, ext: &str) -> io::Result<PathBuf> {
-    let bak_path = PathBuf::from(format!("{}{}", path.display(), ext));
+use crate::core::atomic::atomic_copy_with_meta;
 
-    if bak_path.exists() {
-        if files_identical(path, &bak_path)? {
-            return Ok(bak_path);
-        }
-        // If the live file and backup differ, keep the original pristine backup
-        // and create a timestamped secondary backup.
-        let ts = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        let ts_bak = PathBuf::from(format!("{}{}.{}", path.display(), ext, ts));
-        fs::copy(path, &ts_bak)?;
+fn backup_path(path: &Path, ext: &str) -> PathBuf {
+    PathBuf::from(format!("{}{}", path.display(), ext))
+}
+
+/// Ensures `<path><ext>` is an exact copy of `path`.
+/// If the backup exists and differs, it is refreshed atomically (caller must
+/// only invoke this when `path` is a known-pristine build).
+pub fn refresh_backup(path: &Path, ext: &str) -> io::Result<PathBuf> {
+    let bak_path = backup_path(path, ext);
+
+    if bak_path.exists() && files_identical(path, &bak_path)? {
         return Ok(bak_path);
     }
 
-    fs::copy(path, &bak_path)?;
-
-    #[cfg(unix)]
-    {
-        if let Ok(meta) = fs::metadata(path) {
-            let _ = fs::set_permissions(&bak_path, meta.permissions());
-        }
-    }
-
+    atomic_copy_with_meta(path, &bak_path)?;
     Ok(bak_path)
 }
 
+/// Backwards-compatible alias: backup creation now follows the reference
+/// "pristine snapshot, refresh when stale" semantics.
+pub fn make_backup(path: &Path, ext: &str) -> io::Result<PathBuf> {
+    refresh_backup(path, ext)
+}
+
 pub fn restore_backup(path: &Path, ext: &str) -> io::Result<bool> {
-    let bak_path = PathBuf::from(format!("{}{}", path.display(), ext));
+    let bak_path = backup_path(path, ext);
     if !bak_path.exists() {
         return Ok(false);
     }
 
-    let tmp_path = format!("{}.rstmp.{}", path.display(), std::process::id());
-    let tmp_path = Path::new(&tmp_path);
-
-    fs::copy(&bak_path, tmp_path)?;
-
-    #[cfg(unix)]
-    {
-        if let Ok(meta) = fs::metadata(&bak_path) {
-            let _ = fs::set_permissions(tmp_path, meta.permissions());
-        }
-    }
-
-    fs::rename(tmp_path, path)?;
+    atomic_copy_with_meta(&bak_path, path)?;
     Ok(true)
 }
 

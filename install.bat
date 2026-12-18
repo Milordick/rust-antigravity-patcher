@@ -1,7 +1,7 @@
 @echo off
 setlocal
 
-echo Запуск установщика Open AG Patcher...
+echo Запуск установщика Agyptch...
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0install.ps1" %*
 set "EXIT_CODE=%ERRORLEVEL%"
 

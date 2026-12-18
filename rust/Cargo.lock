@@ -4,14 +4,14 @@ version = 4
 
 [[package]]
 name = "agyptch"
-version = "1.4.3"
+version = "1.5.0"
 dependencies = [
  "crossterm",
+ "libc",
  "memchr",
  "memmap2",
  "ratatui",
  "regex",
- "serde",
  "serde_json",
  "sha2 0.11.1",
 ]

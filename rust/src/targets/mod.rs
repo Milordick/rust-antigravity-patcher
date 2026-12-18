@@ -10,6 +10,165 @@ use std::time::SystemTime;
 
 use crate::core::arch::{detect_arch_of_file, Arch};
 
+/// Environment lookup that accepts several spelling variants (Windows env
+/// names are case-insensitive there, but tests/locales may set uppercase
+/// variants on other platforms).
+pub fn env_any(names: &[&str]) -> Option<String> {
+    for name in names {
+        if let Ok(v) = std::env::var(name) {
+            if !v.is_empty() {
+                return Some(v);
+            }
+        }
+    }
+    None
+}
+
+/// ASCII case-insensitive substring check without allocating a lowercase copy.
+pub fn contains_ascii_ignore_case(haystack: &str, needle: &str) -> bool {
+    let h = haystack.as_bytes();
+    let n = needle.as_bytes();
+    if n.is_empty() {
+        return true;
+    }
+    if h.len() < n.len() {
+        return false;
+    }
+    h.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n))
+}
+
+/// ASCII case-insensitive prefix check without allocating.
+pub fn starts_with_ascii_ignore_case(haystack: &str, prefix: &str) -> bool {
+    let h = haystack.as_bytes();
+    let p = prefix.as_bytes();
+    h.len() >= p.len() && h[..p.len()].eq_ignore_ascii_case(p)
+}
+
+/// Strips surrounding whitespace/quotes from a user-supplied path.
+pub fn clean_path_input(raw: &str) -> String {
+    raw.trim()
+        .trim_matches('"')
+        .trim_matches('\'')
+        .trim()
+        .to_string()
+}
+
+/// Expands `~`, `$VAR` / `${VAR}` and Windows `%VAR%` in a user path.
+pub fn expand_user_path(raw: &str) -> PathBuf {
+    let cleaned = clean_path_input(raw);
+    let home = env_any(&["HOME", "USERPROFILE"]).unwrap_or_default();
+
+    let mut expanded = if cleaned == "~" {
+        home.clone()
+    } else if let Some(rest) = cleaned.strip_prefix("~/") {
+        if home.is_empty() {
+            cleaned.clone()
+        } else {
+            format!("{}/{}", home.trim_end_matches('/'), rest)
+        }
+    } else if let Some(rest) = cleaned.strip_prefix("~\\") {
+        if home.is_empty() {
+            cleaned.clone()
+        } else {
+            format!("{}\\{}", home.trim_end_matches(['/', '\\']), rest)
+        }
+    } else {
+        cleaned.clone()
+    };
+
+    // ${VAR} and $VAR
+    let mut out = String::with_capacity(expanded.len());
+    let chars: Vec<char> = expanded.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '$' {
+            if i + 1 < chars.len() && chars[i + 1] == '{' {
+                if let Some(end_rel) = chars[i + 2..].iter().position(|&c| c == '}') {
+                    let name: String = chars[i + 2..i + 2 + end_rel].iter().collect();
+                    out.push_str(&std::env::var(name).unwrap_or_default());
+                    i = i + 3 + end_rel;
+                    continue;
+                }
+            } else {
+                let start = i + 1;
+                let mut end = start;
+                while end < chars.len()
+                    && (chars[end].is_ascii_alphanumeric() || chars[end] == '_')
+                {
+                    end += 1;
+                }
+                if end > start {
+                    let name: String = chars[start..end].iter().collect();
+                    out.push_str(&std::env::var(name).unwrap_or_default());
+                    i = end;
+                    continue;
+                }
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    expanded = out;
+
+    // %VAR% (Windows style)
+    if expanded.contains('%') {
+        let mut res = String::with_capacity(expanded.len());
+        let mut rest = expanded.as_str();
+        while let Some(start) = rest.find('%') {
+            res.push_str(&rest[..start]);
+            let after = &rest[start + 1..];
+            if let Some(end) = after.find('%') {
+                let name = &after[..end];
+                res.push_str(&std::env::var(name).unwrap_or_default());
+                rest = &after[end + 1..];
+            } else {
+                res.push('%');
+                rest = after;
+                break;
+            }
+        }
+        res.push_str(rest);
+        expanded = res;
+    }
+
+    PathBuf::from(expanded)
+}
+
+/// All auto-discovered target paths, resolved in parallel where possible.
+pub struct TargetPaths {
+    pub ide: Option<PathBuf>,
+    pub manager: Option<PathBuf>,
+    pub agy: Option<PathBuf>,
+    pub vscode: Option<PathBuf>,
+    pub vscode_agy: Option<PathBuf>,
+}
+
+/// Fast auto-discovery for all five targets. IDE is resolved once, then the
+/// manager search (which may reuse the IDE hint) overlaps with the cheap
+/// CLI/VS Code lookups in a single worker thread.
+pub fn discover_all() -> TargetPaths {
+    let ide = ide::find_ide_main_js();
+    let (manager, agy, vscode, vscode_agy) = std::thread::scope(|scope| {
+        let mgr_handle = scope.spawn(|| manager::find_manager_binary_with_ide(ide.as_deref()));
+        let agy = agy::find_agy_binary();
+        let vscode = vscode::find_extension_js();
+        let vscode_agy = vscode::find_gemini_antigravity_binary();
+        (
+            mgr_handle.join().unwrap_or(None),
+            agy,
+            vscode,
+            vscode_agy,
+        )
+    });
+    TargetPaths {
+        ide,
+        manager,
+        agy,
+        vscode,
+        vscode_agy,
+    }
+}
+
 /// Pick the best binary from a list of candidate paths.
 ///
 /// Strategy: collect every candidate that exists, dedup by canonical path
@@ -24,24 +183,47 @@ use crate::core::arch::{detect_arch_of_file, Arch};
 /// report "not found" instead of patching (or misdiagnosing) the wrong file.
 pub fn select_best_binary(candidates: Vec<PathBuf>) -> Option<PathBuf> {
     let mut seen: HashSet<PathBuf> = HashSet::new();
+    let mut seen_raw: HashSet<PathBuf> = HashSet::with_capacity(candidates.len());
     let mut ranked: Vec<(SystemTime, u64, PathBuf)> = Vec::new();
 
-    for c in candidates {
-        if !c.is_file() {
+    for mut c in candidates {
+        // Skip duplicate candidate paths before any syscall.
+        if !seen_raw.insert(c.clone()) {
             continue;
         }
-        let key = fs::canonicalize(&c).unwrap_or_else(|_| c.clone());
+        // Prefer the real target path: patch/restore refuses symlinks, and the
+        // symlink keeps pointing at the updated real file. A single lstat per
+        // candidate is enough for regular files (type + size + mtime).
+        let sym_meta = match fs::symlink_metadata(&c) {
+            Ok(m) => m,
+            Err(_) => continue,
+        };
+        let meta = if sym_meta.file_type().is_symlink() {
+            // Resolve symlink to its real file; then use target metadata.
+            let Ok(real) = fs::canonicalize(&c) else { continue };
+            let Ok(target_meta) = fs::metadata(&real) else { continue };
+            if !target_meta.is_file() {
+                continue;
+            }
+            c = real;
+            target_meta
+        } else if sym_meta.file_type().is_file() {
+            sym_meta
+        } else {
+            continue;
+        };
+        // Fast dedup: absolute paths are already normalized; canonicalize
+        // only relative candidates.
+        let key = if c.is_absolute() {
+            c.clone()
+        } else {
+            fs::canonicalize(&c).unwrap_or_else(|_| c.clone())
+        };
         if !seen.insert(key) {
             continue;
         }
-        let (mtime, size) = c
-            .metadata()
-            .ok()
-            .map(|m| {
-                let t = m.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-                (t, m.len())
-            })
-            .unwrap_or((SystemTime::UNIX_EPOCH, 0));
+        let mtime = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+        let size = meta.len();
         ranked.push((mtime, size, c));
     }
 
@@ -60,6 +242,8 @@ pub fn select_best_binary(candidates: Vec<PathBuf>) -> Option<PathBuf> {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     fn elf_bytes(machine: u16) -> [u8; 64] {
         let mut b = [0u8; 64];
@@ -166,6 +350,7 @@ mod tests {
 
     #[test]
     fn test_windows_ide_discovery_via_localappdata() {
+        let _guard = ENV_LOCK.lock().unwrap();
         let test_root = std::env::temp_dir().join("win_ide_test");
         let main_js = test_root.join("Programs/Antigravity IDE/resources/app/out/main.js");
         let _ = fs::create_dir_all(main_js.parent().unwrap());
@@ -188,6 +373,7 @@ mod tests {
 
     #[test]
     fn test_windows_manager_discovery_in_extensions_bin() {
+        let _guard = ENV_LOCK.lock().unwrap();
         let test_root = std::env::temp_dir().join("win_mgr_test");
         let bin_path = test_root.join("Programs/Antigravity IDE/resources/app/extensions/antigravity/bin/language_server_windows_x64.exe");
         let _ = fs::create_dir_all(bin_path.parent().unwrap());
@@ -210,6 +396,7 @@ mod tests {
 
     #[test]
     fn test_windows_agy_discovery_in_gemini() {
+        let _guard = ENV_LOCK.lock().unwrap();
         let test_root = std::env::temp_dir().join("win_agy_test");
         let agy_path = test_root.join(".gemini/antigravity-cli/bin/agy.exe");
         let _ = fs::create_dir_all(agy_path.parent().unwrap());
@@ -232,6 +419,7 @@ mod tests {
 
     #[test]
     fn test_windows_vscode_discovery() {
+        let _guard = ENV_LOCK.lock().unwrap();
         let test_root = std::env::temp_dir().join("win_vscode_test");
         let ext_js = test_root.join(".vscode/extensions/google.google-antigravity-0.9.0/extension.js");
         let bin_path = test_root.join(".gemini/bin/antigravity.exe");

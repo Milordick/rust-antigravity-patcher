@@ -1,97 +1,115 @@
 use std::fs;
-use std::path::Path;
+use std::path::PathBuf;
+
+use open_ag_patcher::core::literal;
 use open_ag_patcher::targets::agy::{
     apply_agy_patch, check_agy_status, is_android_aarch64, restore_agy,
 };
 
+fn temp_dir(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "test_termux_agy_{}_{}",
+        tag,
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn make_android_arm64_elf(size: usize) -> Vec<u8> {
+    let mut data = vec![0u8; size];
+    data[0..4].copy_from_slice(b"\x7fELF");
+    data[4] = 2; // 64-bit
+    data[5] = 1; // little endian
+    data[6] = 1; // ELF version
+    data[18..20].copy_from_slice(&0xB7u16.to_le_bytes()); // EM_AARCH64
+    // Android markers checked by is_android_aarch64 (within first 64KB)
+    let marker = b".note.android.ident\0/system/bin/linker64\0Android";
+    data[64..64 + marker.len()].copy_from_slice(marker);
+    data
+}
+
 #[test]
-fn test_termux_dynamic_patch_lifecycle() {
-    let source_android_agy = Path::new(
-        "/home/coshick/.var/app/org.telegram.desktop/data/TelegramDesktop/tdata/temp_data/agy",
+fn test_termux_android_aarch64_literal_patch_lifecycle() {
+    let dir = temp_dir("lifecycle");
+    let agy_bin = dir.join("agy");
+
+    let mut data = make_android_arm64_elf(4096);
+    let a = b"prefix ineligible middle ineligible suffix";
+    data[1000..1000 + a.len()].copy_from_slice(a);
+    let original = data.clone();
+    fs::write(&agy_bin, &data).unwrap();
+
+    let bytes = fs::read(&agy_bin).unwrap();
+    assert!(
+        is_android_aarch64(&bytes),
+        "must be detected as android aarch64"
     );
-    if !source_android_agy.exists() {
-        eprintln!("Warning: sample Android agy binary not found, skipping live binary test.");
-        return;
-    }
 
-    // Prepare test directory
-    let temp_dir = std::env::temp_dir().join("test_termux_agy_lifecycle");
-    let _ = fs::remove_dir_all(&temp_dir);
-    fs::create_dir_all(&temp_dir).expect("failed to create temp test dir");
-
-    // Case 1: Test on 100% PRISTINE (unpatched original) binary
-    let pristine_test_file = temp_dir.join("agy_pristine");
-    fs::copy(source_android_agy, &pristine_test_file).expect("failed to copy source");
-
-    // Ensure pristine bytes at 0x7930348 (ldrb w2, [x0, #8]) and 0x793034c (tbnz w2, #0, eligible)
-    {
-        use std::io::{Seek, SeekFrom, Write};
-        let mut f = fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(&pristine_test_file)
-            .expect("open pristine");
-        f.seek(SeekFrom::Start(0x7930348)).unwrap();
-        f.write_all(b"\x02\x20\x40\x39").unwrap(); // ldrb w2, [x0, #8]
-        f.seek(SeekFrom::Start(0x793034c)).unwrap();
-        f.write_all(b"\x42\x0c\x00\x37").unwrap(); // tbnz w2, #0, 0x79304d4
-    }
-
-    // Verify is_android_aarch64
-    let file_bytes = fs::read(&pristine_test_file).expect("read");
-    assert!(is_android_aarch64(&file_bytes), "must be detected as android aarch64");
-
-    // 1. Check initial status
-    let st0 = check_agy_status(&pristine_test_file);
+    // 1. Initial status
+    let st0 = check_agy_status(&agy_bin);
     assert!(st0.exists, "must exist");
     assert!(st0.is_android, "must be android");
     assert!(!st0.is_patched, "must be unpatched initially");
 
-    // 2. Apply patch
-    let patched_res = apply_agy_patch(&pristine_test_file);
+    // 2. Apply literal patch (same method on Termux as on desktop)
+    let patched_res = apply_agy_patch(&agy_bin);
     assert_eq!(patched_res, Ok(true), "first patch must succeed");
 
-    // 3. Verify status is now patched
-    let st1 = check_agy_status(&pristine_test_file);
+    // 3. Verify literal replacement and invariant size
+    let patched_data = fs::read(&agy_bin).unwrap();
+    assert_eq!(patched_data.len(), original.len());
+    assert_eq!(
+        &patched_data[1000..1000 + a.len()],
+        b"prefix inexigible middle inexigible suffix"
+    );
+    assert_eq!(literal::count_subslice(&patched_data, literal::OLD), 0);
+    assert_eq!(literal::count_subslice(&patched_data, literal::NEW), 2);
+    assert!(
+        is_android_aarch64(&patched_data),
+        "still android aarch64 after patch"
+    );
+
+    // 4. Status is now patched
+    let st1 = check_agy_status(&agy_bin);
     assert!(st1.is_patched, "must be patched now");
 
-    // Verify written bytes at 0x793034c is dynamic b (0x14000062)
-    {
-        use std::io::{Read, Seek, SeekFrom};
-        let mut f = fs::File::open(&pristine_test_file).unwrap();
-        f.seek(SeekFrom::Start(0x793034c)).unwrap();
-        let mut insn = [0u8; 4];
-        f.read_exact(&mut insn).unwrap();
-        assert_eq!(&insn, b"\x62\x00\x00\x14", "instruction must be b #0x79304d4");
-    }
+    // 5. Second apply is idempotent
+    assert_eq!(
+        apply_agy_patch(&agy_bin),
+        Ok(false),
+        "second patch must report already patched"
+    );
 
-    // 4. Second apply_patch must be idempotent (return Ok(false))
-    let idempotent_res = apply_agy_patch(&pristine_test_file);
-    assert_eq!(idempotent_res, Ok(false), "second patch must report already patched");
-
-    // 5. Restore backup
-    let restore_res = restore_agy(&pristine_test_file);
+    // 6. Restore from backup
+    let restore_res = restore_agy(&agy_bin);
     assert_eq!(restore_res, Ok(true), "restore must succeed");
-
-    // 6. Verify restored status
-    let st_restored = check_agy_status(&pristine_test_file);
+    assert_eq!(fs::read(&agy_bin).unwrap(), original);
+    let st_restored = check_agy_status(&agy_bin);
     assert!(!st_restored.is_patched, "must be unpatched after restore");
+    assert!(st_restored.is_android);
 
-    // Case 2: Test on binary with legacy mov w1, #1
-    let legacy_test_file = temp_dir.join("agy_legacy");
-    fs::copy(source_android_agy, &legacy_test_file).expect("failed to copy source");
+    // 7. Restore in-place without backup (Android also supports byte-exact revert)
+    assert_eq!(apply_agy_patch(&agy_bin), Ok(true));
+    fs::remove_file(dir.join("agy.agybak")).unwrap();
+    assert_eq!(restore_agy(&agy_bin), Ok(true));
+    assert_eq!(fs::read(&agy_bin).unwrap(), original);
 
-    let st_leg_0 = check_agy_status(&legacy_test_file);
-    assert!(st_leg_0.exists);
-    assert!(st_leg_0.is_android);
-    assert!(!st_leg_0.is_patched);
+    let _ = fs::remove_dir_all(&dir);
+}
 
-    let leg_patch_res = apply_agy_patch(&legacy_test_file);
-    assert_eq!(leg_patch_res, Ok(true));
-
-    let st_leg_1 = check_agy_status(&legacy_test_file);
-    assert!(st_leg_1.is_patched);
-
-    // Clean up
-    let _ = fs::remove_dir_all(&temp_dir);
+#[test]
+fn test_termux_unknown_literal_refused() {
+    let dir = temp_dir("unknown");
+    let agy_bin = dir.join("agy");
+    let data = make_android_arm64_elf(1024);
+    fs::write(&agy_bin, &data).unwrap();
+    let st = check_agy_status(&agy_bin);
+    assert!(st.exists);
+    assert!(st.is_android);
+    assert!(!st.is_patched);
+    assert!(apply_agy_patch(&agy_bin).is_err());
+    assert_eq!(fs::read(&agy_bin).unwrap(), data);
+    let _ = fs::remove_dir_all(&dir);
 }

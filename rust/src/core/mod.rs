@@ -5,3 +5,5 @@ pub mod atomic;
 pub mod backup;
 pub mod cache;
 pub mod hash;
+pub mod literal;
+pub mod macos;
