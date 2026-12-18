@@ -6,9 +6,11 @@
 //! - Interactive, focusable buttons with full keyboard and mouse support
 //! - Author: Coshick; Upstream/Original: AvenCores (GitLab & SourceForge)
 
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{self, stdout, Read};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crossterm::{
@@ -29,7 +31,7 @@ use ratatui::{
 };
 
 use crate::core::arch::{detect_arch, Arch};
-use crate::core::hash::{file_sha256_cached, format_short_hash};
+use crate::core::hash::{file_sha256_cached, file_sha256_if_cached, format_short_hash};
 use crate::targets::agy::{
     apply_agy_patch, check_agy_status, find_agy_binary, resolve_agy_path, restore_agy,
 };
@@ -200,6 +202,8 @@ pub struct AppState {
     pub last_message: (String, bool), // (text, is_success)
     pub tick: usize,
     pub clickables: Vec<ClickableArea>,
+    hash_results: Arc<Mutex<HashMap<String, Option<String>>>>,
+    hash_pending: Arc<Mutex<HashSet<String>>>,
 }
 
 impl AppState {
@@ -221,6 +225,8 @@ impl AppState {
             ),
             tick: 0,
             clickables: Vec::new(),
+            hash_results: Arc::new(Mutex::new(HashMap::new())),
+            hash_pending: Arc::new(Mutex::new(HashSet::new())),
         };
 
         app.log(LogLevel::Info, "Инициализация Agyptch");
@@ -242,6 +248,28 @@ impl AppState {
 
         if self.logs.len() > 12 {
             self.log_scroll = self.logs.len().saturating_sub(12);
+        }
+    }
+
+    /// Applies completed background SHA-256 computations to the visible cards.
+    pub fn poll_hashes(&mut self) {
+        for item in self.targets.iter_mut() {
+            let Some(ref p) = item.path else { continue };
+            let Some(key) = crate::core::cache::make_cache_key(p) else {
+                continue;
+            };
+            let h = self
+                .hash_results
+                .lock()
+                .unwrap()
+                .get(&key)
+                .cloned()
+                .flatten();
+            if let Some(h) = h {
+                if item.sha256.as_deref() != Some(h.as_str()) {
+                    item.sha256 = Some(h);
+                }
+            }
         }
     }
 
@@ -270,6 +298,9 @@ impl AppState {
             (ide_p, mgr_p, agy_p, vs_p, vagy_p)
         };
 
+        let hash_results = self.hash_results.clone();
+        let hash_pending = self.hash_pending.clone();
+        let mut missing_hashes: Vec<(String, PathBuf)> = Vec::new();
         let mut items = Vec::new();
 
         // 1. IDE
@@ -279,7 +310,7 @@ impl AppState {
                 let (found, sz) = check_backup_file(p, ".agybak");
                 if found { (found, sz) } else { check_backup_file(p, ".bak") }
             };
-            let sha256 = file_sha256_cached(p);
+            let sha256 = get_or_queue_hash(p, &hash_results, &mut missing_hashes);
             items.push(TargetItem {
                 name: "Antigravity IDE",
                 tag: "ide",
@@ -319,7 +350,7 @@ impl AppState {
                 if found { (found, sz) } else { check_backup_file(p, ".bak") }
             };
             let arch = read_binary_arch(p);
-            let sha256 = file_sha256_cached(p);
+            let sha256 = get_or_queue_hash(p, &hash_results, &mut missing_hashes);
             items.push(TargetItem {
                 name: "Antigravity 2.0 (Сервер)",
                 tag: "mgr",
@@ -359,7 +390,7 @@ impl AppState {
                 if found { (found, sz) } else { check_backup_file(p, ".bak") }
             };
             let arch = read_binary_arch(p);
-            let sha256 = file_sha256_cached(p);
+            let sha256 = get_or_queue_hash(p, &hash_results, &mut missing_hashes);
             items.push(TargetItem {
                 name: "Консольная утилита agy",
                 tag: "agy",
@@ -395,7 +426,7 @@ impl AppState {
         if let Some(ref p) = vs_p {
             let st = check_vscode_status(p);
             let (bak_found, bak_sz) = check_backup_file(p, ".vscodebak");
-            let sha256 = file_sha256_cached(p);
+            let sha256 = get_or_queue_hash(p, &hash_results, &mut missing_hashes);
             items.push(TargetItem {
                 name: "Расширение для VS Code",
                 tag: "vsc",
@@ -435,7 +466,7 @@ impl AppState {
                 if found { (found, sz) } else { check_backup_file(p, ".bak") }
             };
             let arch = read_binary_arch(p);
-            let sha256 = file_sha256_cached(p);
+            let sha256 = get_or_queue_hash(p, &hash_results, &mut missing_hashes);
             items.push(TargetItem {
                 name: "Бинарник VS Code (agy)",
                 tag: "vagy",
@@ -468,6 +499,25 @@ impl AppState {
         }
 
         self.targets = items;
+
+        // Hash missing files in the background only after the status refresh
+        // has completed, so first-run startup/rendering stays instant.
+        for (key, path) in missing_hashes {
+            let spawn = {
+                let mut pend = hash_pending.lock().unwrap();
+                pend.insert(key.clone())
+            };
+            if !spawn {
+                continue;
+            }
+            let results = hash_results.clone();
+            let pending = hash_pending.clone();
+            std::thread::spawn(move || {
+                let h = file_sha256_cached(&path);
+                results.lock().unwrap().insert(key.clone(), h);
+                pending.lock().unwrap().remove(&key);
+            });
+        }
     }
 
     pub fn patch_selected(&mut self) {
@@ -756,6 +806,7 @@ fn main_loop(
 
     loop {
         state.tick += 1;
+        state.poll_hashes();
         state.clickables.clear();
 
         terminal.draw(|f| draw_ui(f, state))?;
@@ -2543,6 +2594,24 @@ fn draw_modal_path_input(f: &mut ratatui::Frame, area: Rect, idx: usize, state: 
 // ─────────────────────────────────────────────────────────────────────────────
 // HELPERS & VISUAL ANIMATION
 // ─────────────────────────────────────────────────────────────────────────────
+
+/// Returns a cached SHA-256 or queues its background computation so first
+/// render/startup never blocks on hashing 250–350 MB binaries.
+fn get_or_queue_hash(
+    path: &Path,
+    results: &Arc<Mutex<HashMap<String, Option<String>>>>,
+    queue: &mut Vec<(String, PathBuf)>,
+) -> Option<String> {
+    if let Some(h) = file_sha256_if_cached(path) {
+        return Some(h);
+    }
+    let key = crate::core::cache::make_cache_key(path)?;
+    if let Some(existing) = results.lock().unwrap().get(&key) {
+        return existing.clone();
+    }
+    queue.push((key, path.to_path_buf()));
+    None
+}
 
 fn check_backup_file(target: &Path, ext: &str) -> (bool, u64) {
     let bak_path = PathBuf::from(format!("{}{}", target.display(), ext));

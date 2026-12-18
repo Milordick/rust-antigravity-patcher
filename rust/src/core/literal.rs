@@ -129,11 +129,29 @@ pub fn status_of_counts(n_old: usize, n_new: usize) -> GateStatus {
 }
 
 pub fn status_of_data(data: &[u8]) -> GateStatus {
-    // Unpatched wins whenever any `ineligible` remains, so short-circuit on
-    // its first occurrence instead of counting both literals over the file.
-    if contains_subslice(data, OLD) {
-        GateStatus::Unpatched
-    } else if contains_subslice(data, NEW) {
+    // Single pass over the shared `ine` prefix of both 10-byte literals:
+    // any remaining `ineligible` means Unpatched (early exit), otherwise a
+    // seen `inexigible` means Patched, else Unknown.
+    let finder = memchr::memmem::Finder::new(b"ine");
+    let mut pos = 0usize;
+    let mut saw_new = false;
+    while pos + 3 <= data.len() {
+        let Some(rel) = finder.find(&data[pos..]) else {
+            break;
+        };
+        let idx = pos + rel;
+        if idx + OLD.len() <= data.len() {
+            let tail = &data[idx..idx + OLD.len()];
+            if tail == OLD {
+                return GateStatus::Unpatched;
+            }
+            if tail == NEW {
+                saw_new = true;
+            }
+        }
+        pos = idx + 3;
+    }
+    if saw_new {
         GateStatus::Patched
     } else {
         GateStatus::Unknown
@@ -281,6 +299,15 @@ mod tests {
         assert_eq!(
             status_of_data(b"ineligibleinexigible"),
             GateStatus::Unpatched
+        );
+        assert_eq!(
+            status_of_data(b"inexigible middle ineligible"),
+            GateStatus::Unpatched
+        );
+        assert_eq!(status_of_data(b"define line nine"), GateStatus::Unknown);
+        assert_eq!(
+            status_of_data(b"prefix inexigible suffix"),
+            GateStatus::Patched
         );
     }
 

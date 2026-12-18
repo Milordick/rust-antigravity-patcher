@@ -8,12 +8,11 @@ use sha2::{Digest, Sha256};
 
 use crate::core::cache::{get_hash_cached, put_hash_cached};
 
-/// Computes SHA-256 hex digest for a file.
-/// Uses a 64KB streaming buffer for minimal memory usage and maximal throughput.
+/// Computes SHA-256 hex digest for a file using a 1 MiB streaming buffer.
 pub fn file_sha256(path: &Path) -> Option<String> {
     let mut file = File::open(path).ok()?;
     let mut hasher = Sha256::new();
-    let mut buffer = [0u8; 65536];
+    let mut buffer = vec![0u8; 1024 * 1024];
 
     loop {
         match file.read(&mut buffer) {
@@ -32,8 +31,14 @@ pub fn file_sha256(path: &Path) -> Option<String> {
     Some(hex_str)
 }
 
+/// Returns a cached SHA-256 only (never blocks on hashing a large file).
+pub fn file_sha256_if_cached(path: &Path) -> Option<String> {
+    get_hash_cached(path)
+}
+
 /// Cached SHA-256: keyed by path + size + mtime, persisted in the scan cache
 /// so repeated launches and TUI refreshes do not re-hash 250–350 MB binaries.
+/// On a cache miss this computes the hash synchronously.
 pub fn file_sha256_cached(path: &Path) -> Option<String> {
     if let Some(h) = get_hash_cached(path) {
         return Some(h);

@@ -2,7 +2,7 @@
 
 use std::io::{self, Write};
 use std::path::Path;
-use crate::core::hash::{file_sha256_cached, format_short_hash};
+use crate::core::hash::{file_sha256_cached, file_sha256_if_cached, format_short_hash};
 use crate::targets::ide::{
     apply_ide_patch, check_ide_status, resolve_ide_path, restore_ide,
 };
@@ -101,7 +101,7 @@ pub fn print_target_info(
     if let Some(p) = ide_path {
         let st = check_ide_status(p);
         if st.exists {
-            let sha = file_sha256_cached(p).map(|h| format_short_hash(&h)).unwrap_or_else(|| "none".into());
+            let sha = file_sha256_if_cached(p).map(|h| format_short_hash(&h)).unwrap_or_else(|| "not-cached".into());
             println!("      Status:  {GREEN}found{RESET}");
             println!("      Patch:   {}", if st.is_patched { format!("{YELLOW}already patched{RESET}") } else { format!("{GREEN}not patched{RESET}") });
             println!("      Version: {}", st.version.as_deref().unwrap_or("not detected"));
@@ -121,7 +121,7 @@ pub fn print_target_info(
     if let Some(p) = mgr_path {
         let st = check_manager_status(p);
         if st.exists {
-            let sha = file_sha256_cached(p).map(|h| format_short_hash(&h)).unwrap_or_else(|| "none".into());
+            let sha = file_sha256_if_cached(p).map(|h| format_short_hash(&h)).unwrap_or_else(|| "not-cached".into());
             println!("      Status:  {GREEN}found{RESET}");
             println!("      Patch:   {}", if st.is_patched { format!("{YELLOW}already patched{RESET}") } else { format!("{GREEN}not patched{RESET}") });
             println!("      Version: {}", st.version.as_deref().unwrap_or("not detected"));
@@ -141,7 +141,7 @@ pub fn print_target_info(
     if let Some(p) = agy_path {
         let st = check_agy_status(p);
         if st.exists {
-            let sha = file_sha256_cached(p).map(|h| format_short_hash(&h)).unwrap_or_else(|| "none".into());
+            let sha = file_sha256_if_cached(p).map(|h| format_short_hash(&h)).unwrap_or_else(|| "not-cached".into());
             println!("      Status:  {GREEN}found{RESET}");
             println!("      Patch:   {}", if st.is_patched { format!("{YELLOW}already patched{RESET}") } else { format!("{GREEN}not patched{RESET}") });
             println!("      Size:    {}", format_bytes(st.file_size));
@@ -160,7 +160,7 @@ pub fn print_target_info(
     if let Some(p) = vs_path {
         let st = check_vscode_status(p);
         if st.exists {
-            let sha = file_sha256_cached(p).map(|h| format_short_hash(&h)).unwrap_or_else(|| "none".into());
+            let sha = file_sha256_if_cached(p).map(|h| format_short_hash(&h)).unwrap_or_else(|| "not-cached".into());
             println!("      Status:  {GREEN}found{RESET}");
             println!("      Patch:   {}", if st.is_patched { format!("{YELLOW}already patched{RESET}") } else { format!("{GREEN}not patched{RESET}") });
             println!("      Size:    {}", format_bytes(st.file_size));
@@ -173,7 +173,7 @@ pub fn print_target_info(
     }
     if let Some(p) = vagy_path {
         let st = check_agy_status(p);
-        let sha = file_sha256_cached(p).map(|h| format_short_hash(&h)).unwrap_or_else(|| "none".into());
+        let sha = file_sha256_if_cached(p).map(|h| format_short_hash(&h)).unwrap_or_else(|| "not-cached".into());
         println!("      AGY Bin: {}", p.display());
         println!("      Status:  {}", if st.is_patched { format!("{YELLOW}already patched{RESET}") } else { format!("{GREEN}found{RESET}") });
         println!("      SHA-256: {CYAN}{sha}{RESET}");

@@ -1,5 +1,5 @@
 use std::io::IsTerminal;
-use open_ag_patcher::core::hash::{file_sha256_cached, format_short_hash};
+use open_ag_patcher::core::hash::{file_sha256_cached, file_sha256_if_cached, format_short_hash};
 use open_ag_patcher::ui::cli::run_cli;
 use open_ag_patcher::ui::tui::run_tui;
 use open_ag_patcher::targets::discover_all;
@@ -135,7 +135,7 @@ fn main() {
         let t = discover_all();
         if let Some(p) = t.ide {
             let st = check_ide_status(&p);
-            let sha = file_sha256_cached(&p).map(|h| format_short_hash(&h)).unwrap_or_else(|| "none".into());
+            let sha = file_sha256_if_cached(&p).map(|h| format_short_hash(&h)).unwrap_or_else(|| "not-cached".into());
             println!("IDE ({}): exists={}, patched={}, sha256={}", p.display(), st.exists, st.is_patched, sha);
         } else {
             println!("IDE: not found");
@@ -143,7 +143,7 @@ fn main() {
 
         if let Some(p) = t.manager {
             let st = check_manager_status(&p);
-            let sha = file_sha256_cached(&p).map(|h| format_short_hash(&h)).unwrap_or_else(|| "none".into());
+            let sha = file_sha256_if_cached(&p).map(|h| format_short_hash(&h)).unwrap_or_else(|| "not-cached".into());
             println!("Manager ({}): exists={}, patched={}, sha256={}", p.display(), st.exists, st.is_patched, sha);
         } else {
             println!("Manager: not found");
@@ -151,7 +151,7 @@ fn main() {
 
         if let Some(p) = t.agy {
             let st = check_agy_status(&p);
-            let sha = file_sha256_cached(&p).map(|h| format_short_hash(&h)).unwrap_or_else(|| "none".into());
+            let sha = file_sha256_if_cached(&p).map(|h| format_short_hash(&h)).unwrap_or_else(|| "not-cached".into());
             println!("AGY ({}): exists={}, patched={}, sha256={}", p.display(), st.exists, st.is_patched, sha);
         } else {
             println!("AGY: not found");
@@ -159,7 +159,7 @@ fn main() {
 
         if let Some(p) = t.vscode {
             let st = check_vscode_status(&p);
-            let sha = file_sha256_cached(&p).map(|h| format_short_hash(&h)).unwrap_or_else(|| "none".into());
+            let sha = file_sha256_if_cached(&p).map(|h| format_short_hash(&h)).unwrap_or_else(|| "not-cached".into());
             println!("VS Code ({}): exists={}, patched={}, sha256={}", p.display(), st.exists, st.is_patched, sha);
         } else {
             println!("VS Code: not found");
